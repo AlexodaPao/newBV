@@ -1,0 +1,87 @@
+name: Build debug APK
+
+# fork 专用：只做「编出来一个可以侧载到电视的调试包」这件事。
+# 上游 ci.yml 只跑 lint/单测，release.yml 限定在原仓库，都不产出 APK。
+on:
+  workflow_dispatch:
+    inputs:
+      abi:
+        description: '目标 ABI（armeabi-v7a / arm64-v8a / 留空=全 ABI）'
+        type: string
+        default: 'armeabi-v7a'
+  push:
+    branches:
+      - 'feat/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Assemble debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # buildSrc/AppConfiguration 用 git describe 推版本号，浅克隆会回退成 0.0.0
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Assemble debug
+        env:
+          TARGET_ABI: ${{ inputs.abi || 'armeabi-v7a' }}
+        run: |
+          set -euo pipefail
+          if [ -n "${TARGET_ABI}" ]; then
+            ./gradlew --no-daemon assembleDebug -PnewbvAbi="${TARGET_ABI}"
+          else
+            ./gradlew --no-daemon assembleDebug
+          fi
+
+      - name: Report packaged ABIs
+        if: always()
+        run: |
+          set -euo pipefail
+          apk="$(find app/build/outputs/apk/debug -name '*.apk' | head -n 1)"
+          echo "APK: $apk"
+          if [ -n "$apk" ]; then
+            unzip -l "$apk" | grep -E 'lib/[^/]+/' | awk '{print $4}' | cut -d/ -f2 | sort -u || true
+          fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: newBV-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload failure reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports
+          path: |
+            app/build/reports/**
+            app/build/test-results/**
+          if-no-files-found: ignore
+          retention-days: 7

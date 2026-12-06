@@ -51,6 +51,14 @@ android {
             useSupportLibrary = true
         }
 
+        // 可选：`-PnewbvAbi=armeabi-v7a` 只打包单一 ABI，供 32 位电视侧载。
+        // 不传该属性时行为完全不变，CI 默认仍产出全 ABI 的调试包。
+        (project.findProperty("newbvAbi") as String?)?.let { abi ->
+            ndk {
+                abiFilters += abi
+            }
+        }
+
         buildConfigField(
             "String",
             "CRASH_REPORT_TOKEN",
