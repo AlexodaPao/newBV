@@ -875,16 +875,20 @@ class PlayerViewModel
          */
         fun updateMediaProfile(action: MediaProfileSettingAction) {
             val old = _uiState.value.mediaProfileState
-            val new =
+            val requested =
                 when (action) {
                     is MediaProfileSettingAction.SetQuality -> old.copy(qualityId = action.qualityId)
                     is MediaProfileSettingAction.SetVideoCodec -> old.copy(videoCodec = action.codec)
                     is MediaProfileSettingAction.SetAudio -> old.copy(audio = action.audio)
                 }
-            if (old == new) return
+            if (old == requested) return
 
             // 用户手动切换，重置回退状态，避免误判为「已尝试」
             resetFallbackState()
+
+            // 4K AVC 兼容模式：手动切到超限组合时按设备能力重新挑选——同档优先 HEVC，
+            // 无 HEVC 时沿用既有降档顺序（1080P60 → 1080P+ → 1080P），并提示实际组合。
+            val new = if (action is MediaProfileSettingAction.SetAudio) requested else correctAvc4kProfile(requested)
 
             // 同步刷新该画质下的可用编码列表（编码菜单随画质联动）
             _uiState.update {
@@ -1267,6 +1271,37 @@ class PlayerViewModel
                     capabilityProvider = videoCapabilityProvider,
                 )
             }
+
+        /**
+         * 4K AVC 兼容模式下的手动切换校正。
+         *
+         * 策略关闭、无播放数据或组合本身不超限时原样返回；命中「AVC + 4K + >30fps」时
+         * 按设备能力重新挑选：同档优先 HEVC，无 HEVC 则沿用既有降档顺序
+         * （1080P60 → 1080P+ → 1080P），并提示实际使用的组合。
+         */
+        private fun correctAvc4kProfile(requested: MediaProfileState): MediaProfileState {
+            if (!Prefs.avc4kCompatibleMode) return requested
+            val data = playData ?: return requested
+            val candidate =
+                pickDecodableProfile(
+                    data = data,
+                    requestedQualityId = requested.qualityId,
+                    preferredCodec = requested.videoCodec,
+                    capabilityProvider = videoCapabilityProvider,
+                ) ?: return requested
+            if (candidate.quality == requested.qualityId && candidate.codec == requested.videoCodec) {
+                return requested
+            }
+            decodeFallbackNotice(
+                requestedQualityId = requested.qualityId,
+                selected = candidate,
+                preferredCodec = requested.videoCodec,
+                targetQualityCodecs = codecsFor(requested.qualityId),
+            )?.let { message ->
+                viewModelScope.launch { _uiEffect.emit(PlayerUiEffect.ShowToast(message)) }
+            }
+            return requested.copy(qualityId = candidate.quality, videoCodec = candidate.codec)
+        }
 
         private suspend fun resolveMediaUrls(
             qn: Int? = null,

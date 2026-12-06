@@ -55,6 +55,7 @@ fun AudioVideoSetting(modifier: Modifier = Modifier) {
     var playerCustomShortcuts by remember { mutableStateOf(PlayerCustomShortcutsStore.get()) }
 
     var enableSoftwareVideoDecoder by remember { mutableStateOf(Prefs.enableSoftwareVideoDecoder) }
+    var avc4kCompatibleMode by remember { mutableStateOf(Prefs.avc4kCompatibleMode) }
     var showPlayerDebugInfo by remember { mutableStateOf(Prefs.showPlayerDebugInfo) }
     var autoSelectCdn by remember { mutableStateOf(Prefs.autoSelectCdn) }
 
@@ -109,6 +110,17 @@ fun AudioVideoSetting(modifier: Modifier = Modifier) {
             onCheckedChange = {
                 enableSoftwareVideoDecoder = it
                 Prefs.enableSoftwareVideoDecoder = it
+            },
+        )
+        SettingSwitchListItem(
+            title = "4K AVC 兼容模式",
+            supportText =
+                "部分电视 AVC 只能解 4K30、HEVC 才能 4K60。开启后遇到 4K 高帧率的 AVC 会优先改走 " +
+                    "HEVC，同档没有 HEVC 时自动降到 1080P60／1080P+",
+            checked = avc4kCompatibleMode,
+            onCheckedChange = {
+                avc4kCompatibleMode = it
+                Prefs.avc4kCompatibleMode = it
             },
         )
         SettingSwitchListItem(

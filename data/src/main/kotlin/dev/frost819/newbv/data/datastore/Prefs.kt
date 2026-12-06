@@ -283,6 +283,15 @@ object Prefs {
     /** 启用视频软解。 */
     var enableSoftwareVideoDecoder by pref(PrefKeys.enableSoftwareVideoDecoder, false)
 
+    /**
+     * 4K AVC 兼容模式。
+     *
+     * 部分电视的 AVC 解码器上限为 4K30，而 HEVC 可解 4K60。开启后把
+     * 「AVC + 4K + 高于 30fps」的组合判为不可解码，选流时改走同档 HEVC，
+     * 无 HEVC 时按既有逻辑降档到 1080P60／1080P+。
+     */
+    var avc4kCompatibleMode by pref(PrefKeys.avc4kCompatibleMode, false)
+
     /** 播放结束动作。 */
     var actionAfterPlay by pref(
         PrefKeys.actionAfterPlay,

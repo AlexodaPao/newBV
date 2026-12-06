@@ -45,6 +45,9 @@ internal object PrefKeys {
     val defaultQuality = intPreferencesKey("dq")
     val defaultVideoCodec = intPreferencesKey("dvc")
     val enableSoftwareVideoDecoder = booleanPreferencesKey("enable_software_video_decoder")
+
+    /** 4K AVC 兼容模式：把「AVC 4K 高帧率」判为不可解码，强制 HEVC 或降档。 */
+    val avc4kCompatibleMode = booleanPreferencesKey("avc4k_compatible_mode")
     val actionAfterPlay = intPreferencesKey("action_after_play")
     val playerCustomShortcuts = stringPreferencesKey("player_custom_shortcuts")
 

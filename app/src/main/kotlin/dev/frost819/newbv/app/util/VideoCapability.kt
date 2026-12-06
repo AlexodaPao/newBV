@@ -70,6 +70,27 @@ internal fun isOptimisticallyDecodable(support: Int): Boolean {
     return formatSupport == C.FORMAT_HANDLED || formatSupport == C.FORMAT_EXCEEDS_CAPABILITIES
 }
 
+/** 「4K」判定高度下限（2160p）。 */
+internal const val AVC_4K_COMPAT_MIN_HEIGHT = 2160
+
+/** 兼容模式允许的 AVC 帧率上限。部分电视 AVC 只能 4K30，HEVC 才能 4K60。 */
+internal const val AVC_4K_COMPAT_MAX_FRAME_RATE = 30f
+
+/**
+ * 是否命中「AVC 4K 高帧率」限制。
+ *
+ * 只有 4K 及以上、且帧率明确高于 30fps 的 AVC 才命中：1080P60 的 AVC 在受影响
+ * 设备上仍可正常解码，不应被降档。帧率未知时按 0 处理（保守放行），避免把能播的
+ * 4K30 误降。
+ *
+ * @param profile 待判定的视频格式。
+ * @return 命中限制返回 true。
+ */
+internal fun exceedsAvc4kLimit(profile: VideoDecodeProfile): Boolean =
+    profile.codec == VideoCodec.AVC &&
+        profile.height >= AVC_4K_COMPAT_MIN_HEIGHT &&
+        (profile.frameRate ?: 0f) > AVC_4K_COMPAT_MAX_FRAME_RATE
+
 /**
  * 基于 Media3 [MediaCodecVideoRenderer.supportsFormat] 的实现。
  *
@@ -80,10 +101,12 @@ internal fun isOptimisticallyDecodable(support: Int): Boolean {
  *
  * @param context 应用上下文（查询系统解码器能力）。
  * @param useSoftwareDecoder 是否按软件解码选择器判定；默认读取用户偏好。测试可注入固定值。
+ * @param enforceAvc4kLimit 是否启用「AVC 4K 高帧率」兼容策略；默认读取用户偏好。测试可注入固定值。
  */
 class MediaCodecVideoCapabilityProvider(
     private val context: Context,
     private val useSoftwareDecoder: () -> Boolean = { Prefs.enableSoftwareVideoDecoder },
+    private val enforceAvc4kLimit: () -> Boolean = { Prefs.avc4kCompatibleMode },
 ) : VideoCapabilityProvider {
     private val logger = Loggers.get("VideoCapability")
     private val cache = mutableMapOf<String, Boolean>()
@@ -91,10 +114,23 @@ class MediaCodecVideoCapabilityProvider(
     override fun isDecodable(profile: VideoDecodeProfile): Boolean {
         val mime = profile.codec.mimeType ?: return true
         val software = useSoftwareDecoder()
+        val avc4kLimit = enforceAvc4kLimit()
         val key =
             "$mime|${profile.width}x${profile.height}|" +
-                "${profile.frameRate}|${profile.codecs}|$software"
-        return cache.getOrPut(key) { query(mime, profile, software) }
+                "${profile.frameRate}|${profile.codecs}|$software|$avc4kLimit"
+        return cache.getOrPut(key) {
+            // 兼容策略优先于「乐观放行」：厂商 ROM 常把 4K60 AVC 上报为可解，
+            // 实际只能解 4K30，播放会卡顿或反复重缓冲。
+            if (avc4kLimit && exceedsAvc4kLimit(profile)) {
+                logger.info {
+                    "AVC above 4K30 rejected by compat mode: " +
+                        "${profile.width}x${profile.height}@${profile.frameRate} ${profile.codecs}"
+                }
+                false
+            } else {
+                query(mime, profile, software)
+            }
+        }
     }
 
     private fun query(
