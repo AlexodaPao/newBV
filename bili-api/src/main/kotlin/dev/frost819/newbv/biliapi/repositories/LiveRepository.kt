@@ -647,6 +647,10 @@ data class LiveQuality(
             }
 
     companion object {
+        /** 「臻彩原画」(qn 25000, SDR) 的档位标识：直播默认档位，房间无该档时自动回退。 */
+        val ORIGIN_KEY: Int
+            get() = LiveOriginPlaylist.QN * 100
+
         /** 从档位标识还原服务端 qn 参数。 */
         fun qnOf(key: Int): Int = key / 100
 

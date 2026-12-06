@@ -1,6 +1,7 @@
 package dev.frost819.newbv.player.impl.exo
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -12,6 +13,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistParserFactory
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
@@ -21,6 +23,8 @@ import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParserFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.upstream.ParsingLoadable
@@ -61,11 +65,53 @@ class ExoMediaPlayer(
         private const val BEHIND_LIVE_WINDOW_RECOVER_WINDOW_MS = 15_000L
         private const val BEHIND_LIVE_WINDOW_RECOVER_MIN_INTERVAL_MS = 1_200L
         private const val BEHIND_LIVE_WINDOW_MAX_RECOVERS = 2
+
+        /** 实测码率的统计窗口。窗口太长会掩盖切档，太短会抖动。 */
+        private const val BITRATE_WINDOW_MS = 5_000L
     }
 
     /** ExoPlayer 实例，在 [initPlayer] 中创建 */
     var mPlayer: ExoPlayer? = null
         private set
+
+    /**
+     * 近 [BITRATE_WINDOW_MS] 的实际下行码率（kbps）。
+     *
+     * `Format.bitrate` 只是清单里的标称值（HLS 还会自适应切档），这里按
+     * `onLoadCompleted` 的字节量统计真实吞吐，直播调试信息用它验证档位。
+     */
+    @Volatile
+    var measuredBitrateKbps: Int = 0
+        private set
+
+    private val bitrateSamples = ArrayDeque<Pair<Long, Long>>()
+    private var loadBytesTotal = 0L
+
+    private val bitrateListener =
+        object : AnalyticsListener {
+            override fun onLoadCompleted(
+                eventTime: AnalyticsListener.EventTime,
+                loadEventInfo: LoadEventInfo,
+                mediaLoadData: MediaLoadData,
+            ) {
+                loadBytesTotal += loadEventInfo.bytesLoaded
+                val now = SystemClock.elapsedRealtime()
+                bitrateSamples.addLast(now to loadBytesTotal)
+                while (bitrateSamples.size > 2 && now - bitrateSamples.first().first > BITRATE_WINDOW_MS) {
+                    bitrateSamples.removeFirst()
+                }
+                val (firstAt, firstBytes) = bitrateSamples.first()
+                // bits / ms 即为 kbps
+                val spanMs = (now - firstAt).coerceAtLeast(1L)
+                measuredBitrateKbps = (((loadBytesTotal - firstBytes) * 8) / spanMs).toInt()
+            }
+        }
+
+    private fun resetBitrateMeasurement() {
+        bitrateSamples.clear()
+        loadBytesTotal = 0L
+        measuredBitrateKbps = 0
+    }
 
     /** 当前 MediaSource，在 [playUrl] 中创建 */
     protected var mMediaSource: MediaSource? = null
@@ -140,6 +186,7 @@ class ExoMediaPlayer(
                 .build()
 
         mPlayer?.addListener(this)
+        mPlayer?.addAnalyticsListener(bitrateListener)
     }
 
     override fun setHeader(headers: Map<String, String>) {
@@ -150,6 +197,8 @@ class ExoMediaPlayer(
         videoUrl: String?,
         audioUrl: String?,
     ) {
+        // 换流后旧的字节统计不再代表当前档位，先清零再重新累计
+        resetBitrateMeasurement()
         streamProtocol = resolveStreamProtocol(videoUrl, audioUrl)
         val videoMediaSource = videoUrl?.let { createMediaSource(it) }
         val audioMediaSource = audioUrl?.let { createMediaSource(it) }
@@ -298,6 +347,7 @@ class ExoMediaPlayer(
                 time: ${currentPosition.formatMinSec()} / ${duration.formatMinSec()}
                 speed: ${speed}x
                 buffered: $bufferedPercentage%
+                bitrate (5s): ${measuredBitrateKbps} kbps
                 resolution: ${mPlayer?.videoSize?.width} x ${mPlayer?.videoSize?.height}
                 video: ${(mPlayer?.videoFormat?.bitrate ?: 0).formatBitrateKbps()}
                 audio: ${(mPlayer?.audioFormat?.bitrate ?: 0).formatBitrateKbps()}

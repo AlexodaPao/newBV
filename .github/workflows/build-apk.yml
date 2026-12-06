@@ -49,6 +49,8 @@ jobs:
       - name: Assemble debug
         env:
           TARGET_ABI: ${{ inputs.abi || 'armeabi-v7a' }}
+          # fork 个人构建固定版本名；不设置时沿用 tag 推导的 x.y.z.rN.sha
+          NEWBV_VERSION_NAME: '1.0.0'
         run: |
           set -euo pipefail
           if [ -n "${TARGET_ABI}" ]; then

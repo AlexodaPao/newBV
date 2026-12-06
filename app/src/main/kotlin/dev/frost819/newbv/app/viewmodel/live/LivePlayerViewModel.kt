@@ -218,7 +218,9 @@ class LivePlayerViewModel
                         )
                     }
 
-                    val requestedKey = _uiState.value.currentQuality.takeIf { it > 0 } ?: 0
+                    // 默认请求「臻彩原画」档位：房间没有该档时仓库回落到转码流，
+                    // resolveCurrentKey 再按实际可用档位校准选中态。
+                    val requestedKey = _uiState.value.currentQuality.takeIf { it > 0 } ?: LiveQuality.ORIGIN_KEY
                     val playInfo = liveRepository.getLivePlayInfo(realRoomId, requestedKey)
                     val line = resolveLine(playInfo, _uiState.value.currentLine)
                     if (line == null) {
@@ -317,6 +319,8 @@ class LivePlayerViewModel
                                 appendLine("roomId: ${state.realRoomId}")
                                 appendLine("resolution: ${player.videoWidth} x ${player.videoHeight}")
                                 appendLine("buffered: ${player.bufferedPercentage}%")
+                                // 实测下行码率：用于确认「臻彩原画」是否真的生效（标称值见 video 行）
+                                appendLine("bitrate: ${player.measuredBitrateKbps} kbps（实测 5s）")
                                 appendLine("video: ${player.mPlayer?.videoFormat?.sampleMimeType ?: "null"}")
                                 val audioCodec = player.mPlayer?.audioFormat?.sampleMimeType ?: "null"
                                 appendLine("audio: $audioCodec (${player.audioRendererName})")

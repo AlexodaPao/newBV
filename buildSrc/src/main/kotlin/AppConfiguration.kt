@@ -30,8 +30,17 @@ object AppConfiguration {
                 ?: "0.0.0"
         }
 
+    /**
+     * 完整版本名。
+     *
+     * 优先使用 CI 注入的 `NEWBV_VERSION_NAME`（原样输出，用于 fork 的个人构建）；
+     * 否则沿用「版本基数 + 提交数 + 短 sha」的推导方式。
+     */
     val versionName: String
-        get() = "$versionBase.r$versionCode.${"git rev-list HEAD --abbrev-commit --max-count=1".exec()}"
+        get() =
+            System.getenv("NEWBV_VERSION_NAME")
+                ?.takeIf { it.isNotBlank() }
+                ?: "$versionBase.r$versionCode.${"git rev-list HEAD --abbrev-commit --max-count=1".exec()}"
     val versionCode: Int
         get() = "git rev-list --count HEAD".exec().toIntOrNull() ?: 1
 }
