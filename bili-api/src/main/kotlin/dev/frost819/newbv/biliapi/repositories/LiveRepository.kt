@@ -6,6 +6,7 @@ import dev.frost819.newbv.biliapi.http.entity.live.AreaLiveListResult
 import dev.frost819.newbv.biliapi.http.entity.live.FollowLiveResult
 import dev.frost819.newbv.biliapi.http.entity.live.LiveAreaParent
 import dev.frost819.newbv.biliapi.http.entity.live.LiveListResponse
+import dev.frost819.newbv.biliapi.entity.live.LiveOriginPlaylist
 import dev.frost819.newbv.biliapi.http.entity.live.LiveRecommendResponse
 import dev.frost819.newbv.biliapi.http.entity.live.PlayCodec
 import dev.frost819.newbv.biliapi.http.entity.live.QnDesc
@@ -40,6 +41,9 @@ class LiveRepository {
     /** [hdrContainerPreference] 展开为 (protocol, format) 的有序列表，下标即容器优先级（越小越优先）。 */
     private val hdrContainerOrder =
         hdrContainerPreference.flatMap { (protocol, formats) -> formats.map { protocol to it } }
+
+    /** 「臻彩原画」线路缓存：同房间 60 秒内复用，避免切线路/切档重复请求。 */
+    private var originCache: OriginCacheEntry? = null
 
     /**
      * 获取直播首页模块化列表。
@@ -145,7 +149,8 @@ class LiveRepository {
     ): LivePlayInfo =
         runCatching {
             val playInfo = BiliLiveHttpApi.getRoomPlayInfoV2(roomId, LiveQuality.qnOf(qualityKey)).getResponseData()
-            resolvePlayInfo(playInfo, qualityKey)
+            // 「臻彩原画」只在 play-gateway 下发，尽力合并；取不到时不影响转码档位
+            withOriginQuality(roomId, playInfo, resolvePlayInfo(playInfo, qualityKey), qualityKey)
         }.onFailure {
             logger.warn { "getLivePlayInfo failed: ${it.message}, trying fallback" }
         }.getOrElse {
@@ -164,6 +169,78 @@ class LiveRepository {
                 logger.warn { "getLivePlayInfo fallback failed: ${e.message}" }
             }.getOrDefault(LivePlayInfo(currentQn = 0, qualities = emptyList(), lines = emptyList()))
         }
+
+    /**
+     * 把「臻彩原画」(qn 25000) 并入画质列表。
+     *
+     * 请求的正是该档位时，线路替换成主播放列表里的多条 CDN（源站优先）；
+     * 其余情况只在画质列表里追加档位，线路保持 [resolved] 的选择。
+     *
+     * @param roomId 真实房间号
+     * @param data v2 播放信息（用于取推流名与开播状态）
+     * @param resolved v2 解析结果
+     * @param qualityKey 本次请求的档位标识
+     */
+    private suspend fun withOriginQuality(
+        roomId: Int,
+        data: RoomPlayInfoV2Data,
+        resolved: LivePlayInfo,
+        qualityKey: Int,
+    ): LivePlayInfo {
+        if (data.liveStatus != 1) return resolved
+        val originLineList = originLines(roomId, data) ?: return resolved
+        val originQuality = LiveQuality(qn = LiveOriginPlaylist.QN, desc = LiveOriginPlaylist.LABEL)
+        // 放在最前：同 key 时保留「臻彩原画」这个名称，而不是服务端可能给出的裸 qn 文案
+        val merged =
+            (listOf(originQuality) + resolved.qualities)
+                .distinctBy { it.key }
+                .sortedByDescending { it.qn }
+        return if (LiveQuality.qnOf(qualityKey) == LiveOriginPlaylist.QN) {
+            LivePlayInfo(
+                currentQn = LiveOriginPlaylist.QN,
+                currentKey = originQuality.key,
+                qualities = merged,
+                lines = originLineList,
+            )
+        } else {
+            resolved.copy(qualities = merged)
+        }
+    }
+
+    /**
+     * 读取并缓存主播放列表线路。
+     *
+     * 推流名取自 `getRoomPlayInfo` 的 `base_url`；接口返回空列表或异常时返回 null，
+     * 让调用方回落到转码档位。同一房间 60 秒内复用，避免切线路/切档重复请求。
+     */
+    private suspend fun originLines(
+        roomId: Int,
+        data: RoomPlayInfoV2Data,
+    ): List<LivePlayLine>? {
+        val now = System.currentTimeMillis()
+        originCache
+            ?.takeIf { it.roomId == roomId && now - it.fetchedAtMillis < ORIGIN_CACHE_TTL_MS }
+            ?.let { return it.lines }
+        val streamName =
+            data.playUrlInfo.playUrl.stream
+                .asSequence()
+                .flatMap { it.format.asSequence() }
+                .flatMap { it.codec.asSequence() }
+                .mapNotNull { LiveOriginPlaylist.streamName(it.baseUrl) }
+                .firstOrNull()
+        val playlist =
+            runCatching {
+                BiliLiveHttpApi.getLiveOriginMasterPlaylist(roomId, streamName = streamName)
+            }.getOrNull() ?: return null
+        val variants = LiveOriginPlaylist.select(LiveOriginPlaylist.parse(playlist))
+        if (variants.isEmpty()) return null
+        val lines =
+            variants.mapIndexed { index, variant ->
+                LivePlayLine(order = index + 1, url = variant.url)
+            }
+        originCache = OriginCacheEntry(roomId = roomId, fetchedAtMillis = now, lines = lines)
+        return lines
+    }
 
     /**
      * 获取直播流地址（取第一条线路）。
@@ -500,6 +577,16 @@ data class LivePlayLine(
     val order: Int,
     val url: String,
 )
+
+/** 「臻彩原画」线路缓存条目，按房间与抓取时间复用。 */
+private data class OriginCacheEntry(
+    val roomId: Int,
+    val fetchedAtMillis: Long,
+    val lines: List<LivePlayLine>,
+)
+
+/** 主播放列表缓存有效期。 */
+private const val ORIGIN_CACHE_TTL_MS = 60_000L
 
 /**
  * 直播画质档位。

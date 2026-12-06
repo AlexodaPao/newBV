@@ -5,6 +5,7 @@ import dev.frost819.newbv.biliapi.http.entity.live.DanmuInfoData
 import dev.frost819.newbv.biliapi.http.entity.live.FollowLiveResponse
 import dev.frost819.newbv.biliapi.http.entity.live.HistoryDanmaku
 import dev.frost819.newbv.biliapi.http.entity.live.LiveAreaParent
+import dev.frost819.newbv.biliapi.entity.live.LiveOriginPlaylist
 import dev.frost819.newbv.biliapi.http.entity.live.LiveListResponse
 import dev.frost819.newbv.biliapi.http.entity.live.LiveRecommendResponse
 import dev.frost819.newbv.biliapi.http.entity.live.LiveRoomItem
@@ -27,6 +28,7 @@ import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.URLProtocol
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
@@ -246,6 +248,32 @@ object BiliLiveHttpApi {
                 parameter("platform", "web")
                 parameter("ptype", 8)
             }.body()
+
+    /**
+     * 获取直播主播放列表（含未转码原画 qn 25000）。
+     *
+     * 端点: `GET /xlive/play-gateway/master/url`
+     *
+     * 返回体是 HLS 文本而不是 JSON，因此用 [bodyAsText] 读取。`streamName`
+     * 是 `getRoomPlayInfo` 的 `base_url` 中的推流名（`live_` 后三段）：
+     * 不带它时多数房间只下发转码档；带 `_bluray` 后缀会明确走转码分支。
+     * `mid`、`pt`、`feature` 等参数不影响结果，不需要携带。
+     *
+     * @param roomId 真实房间号（长号）
+     * @param qn 画质，默认 25000（未转码原画）
+     * @param streamName 推流名，null 表示按房间维度请求
+     */
+    suspend fun getLiveOriginMasterPlaylist(
+        roomId: Int,
+        qn: Int = LiveOriginPlaylist.QN,
+        streamName: String? = null,
+    ): String =
+        client
+            .get("/xlive/play-gateway/master/url") {
+                parameter("cid", roomId)
+                parameter("qn", qn)
+                streamName?.takeIf { it.isNotBlank() }?.let { parameter("stream_name", it) }
+            }.bodyAsText()
 
     /**
      * 获取简单单画质流地址（fallback）。
